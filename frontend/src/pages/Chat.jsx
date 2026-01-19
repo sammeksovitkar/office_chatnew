@@ -344,7 +344,7 @@ const handleChatSelect = useCallback((chatMember) => {
         }
 
         // Basic file size check (e.g., limit to 10MB)
-        const MAX_FILE_SIZE = 100 * 1024 * 1024; // 10MB
+        const MAX_FILE_SIZE = 1000 * 1024 * 1024; // 10MB
         if (file.size > MAX_FILE_SIZE) {
             alert("File is too large. Max size is 100MB.");
             e.target.value = null;
@@ -422,35 +422,32 @@ const handleDownload = async (fileUrl, fileName) => {
     };
 
     // 🟢 FIX 2: Restrict image size display and differentiate documents
-    const renderMessageContent = (msg) => {
-        const content = msg.content || msg.fileUrl;
-        const fileSrc = content.startsWith('/uploads/') ? `${SOCKET_URL}${content}` : content;
+const renderMessageContent = (msg) => {
+    const fullUrl = `http://192.168.131.2:5000${msg.content}`; // Use your Server IP
 
-        // 🟢 Use the stored fileName if available, otherwise fallback to the URL name
-        const displayFileName = msg.fileName || content.split('/').pop();
+    switch (msg.type) {
+        case 'image':
+            return <img src={fullUrl} alt="sent" style={{ maxWidth: '300px' }} />;
 
-        if (msg.type === 'image') {
-            return <img src={fileSrc} alt="shared" className="chat-image" />;
-        }
-
-        if (msg.type === 'pdf') {
+        case 'video':
+            // 🟢 This replaces the path text with an actual video player
             return (
-                <a href={fileSrc} target="_blank" rel="noopener noreferrer" className="chat-document-link pdf-link">
-                    <span className="file-icon">📄 PDF:</span> {displayFileName}
-                </a>
+                <video width="400" controls style={{ borderRadius: '8px' }}>
+                    <source src={fullUrl} type="video/mp4" />
+                    Your browser does not support the video tag.
+                </video>
             );
-        }
 
-        if (msg.type === 'document') {
-            return (
-                <a href={fileSrc} target="_blank" rel="noopener noreferrer" className="chat-document-link">
-                    <span className="file-icon">📎 File:</span> {displayFileName}
-                </a>
-            );
-        }
+        case 'pdf':
+            return <a href={fullUrl} target="_blank" rel="noreferrer">📄 View PDF</a>;
 
-        return <div dangerouslySetInnerHTML={{ __html: content.replace(/\\n/g, '<br/>') }} />;
-    };
+        case 'document':
+            return <a href={fullUrl} download>📁 Download File</a>;
+
+        default:
+            return <p>{msg.content}</p>;
+    }
+};
 
     if (!user || !currentUserId) { return <div>Redirecting to login...</div>; }
 

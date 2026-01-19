@@ -14,12 +14,17 @@ const app = express();
 const server = http.createServer(app);
 const PORT = process.env.PORT || 5000;
 
+
+// 🟢 STEP 1: MOVE THIS TO THE TOP (Before routes and before other app.use)
+app.use(express.json({ limit: '1000mb' }));
+app.use(express.urlencoded({ limit: '1000mb', extended: true }));
 // --- Middleware ---
 app.use(cors({
     origin: [process.env.CORS_ORIGIN, process.env.CORS_ORIGIN2], 
     methods: ['GET', 'POST', 'PUT', 'DELETE'],
 }));
-app.use(express.json());
+// app.use(express.json());
+
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
 // --- Database Connection ---
@@ -42,7 +47,8 @@ const getClientIp = (socket) => {
     let ip = forwarded ? forwarded.split(',')[0] : socket.handshake.address;
     return ip.includes('::ffff:') ? ip.split(':').pop() : ip;
 };
-
+// app.use(express.json({ limit: '500mb' }));
+// app.use(express.urlencoded({ limit: '500mb', extended: true }));
 // --- API Routes ---
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/users', require('./routes/user')); 
@@ -146,4 +152,12 @@ io.on('connection', async (socket) => {
 });
 
 // --- Start Server ---
-server.listen(PORT, () => console.log(`🚀 Server running on port ${PORT}`));
+// --- Start Server ---
+const serverInstance = server.listen(PORT, () => {
+    console.log(`🚀 Server running on port ${PORT}`);
+});
+
+// 🟢 Set timeouts to 10 minutes for large 500MB uploads
+serverInstance.timeout = 600000; 
+serverInstance.keepAliveTimeout = 600000;
+serverInstance.headersTimeout = 601000;
