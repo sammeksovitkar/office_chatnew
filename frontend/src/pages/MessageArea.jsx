@@ -1,24 +1,31 @@
 import React from 'react';
 
 // Helper function to render different message types (text, image, document)
-const renderMessageContent = (msg, socketUrl) => {
-    const content = msg.content || msg.fileUrl; 
-    
-    // Convert escaped newlines back to HTML breaks for display
-    const displayContent = (msg.type === 'text' && content) 
-        ? content.replace(/\\n/g, '<br/>') 
-        : content;
+const renderMessageContent = (msg) => {
+    const fullUrl = `${process.env.REACT_APP_API_BASE_URL}{msg.content}`; // Use your Server IP
 
-    const fileSrc = content.startsWith('/uploads/') ? `${socketUrl}${content}` : content;
+    switch (msg.type) {
+        case 'image':
+            return <img src={fullUrl} alt="sent" style={{ maxWidth: '300px' }} />;
 
-    if (msg.type === 'image') { 
-        return <img src={fileSrc} alt="shared image" className="chat-image" />; 
-    } 
-    if (msg.type === 'document' || msg.type === 'pdf') { 
-        return <a href={fileSrc} target="_blank" rel="noopener noreferrer" className="chat-document-link">📄 {msg.type === 'pdf' ? 'PDF' : 'Document'}: {content.split('/').pop()}</a>; 
+        case 'video':
+            // 🟢 This replaces the path text with an actual video player
+            return (
+                <video width="400" controls style={{ borderRadius: '8px' }}>
+                    <source src={fullUrl} type="video/mp4" />
+                    Your browser does not support the video tag.
+                </video>
+            );
+
+        case 'pdf':
+            return <a href={fullUrl} target="_blank" rel="noreferrer">📄 View PDF</a>;
+
+        case 'document':
+            return <a href={fullUrl} download>📁 Download File</a>;
+
+        default:
+            return <p>{msg.content}</p>;
     }
-    // For text messages, use dangerouslySetInnerHTML to render <br/>
-    return <div dangerouslySetInnerHTML={{ __html: displayContent }} />;
 };
 
 const MessageArea = ({

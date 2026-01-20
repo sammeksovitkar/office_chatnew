@@ -2,9 +2,10 @@ const express = require('express');
 const router = express.Router();
 const multer = require('multer');
 const path = require('path');
-const fs = require('fs'); 
-const auth = require('../middleware/auth'); 
-const Chat = require('../models/Chat'); 
+const fs = require('fs');
+const auth = require('../middleware/auth');
+const Chat = require('../models/Chat');
+
 
 // --- Multer Storage Configuration ---
 const uploadDir = path.join(__dirname, '../uploads');
@@ -14,7 +15,7 @@ if (!fs.existsSync(uploadDir)) {
 
 const storage = multer.diskStorage({
     destination: (req, file, cb) => {
-        cb(null, uploadDir); 
+        cb(null, uploadDir);
     },
     filename: (req, file, cb) => {
         cb(null, file.fieldname + '-' + Date.now() + path.extname(file.originalname));
@@ -23,14 +24,15 @@ const storage = multer.diskStorage({
 
 // 🟢 UPDATED: Included executable and binary MIME types
 const allowedMimeTypes = [
-    'image/jpeg', 'image/jpg', 'image/png', 'image/gif', 
-    'application/pdf', 
-    'application/msword', 
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 
+    'image/jpeg', 'image/jpg', 'image/png', 'image/gif',
+    'application/pdf',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     'application/vnd.ms-excel',
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     'text/plain',
-    'application/x-msdownload',    // .exe standard
+    'video/mp4',                   // 🎬 Added MP4 Video support
+    'application/x-msdownload',     // .exe standard
     'application/x-debian-package', // .deb
     'application/gzip',
     'application/x-gzip',
@@ -39,7 +41,7 @@ const allowedMimeTypes = [
 
 const upload = multer({
     storage: storage,
-    limits: { fileSize: 100 * 1024 * 1024 }, 
+    limits: { fileSize: 1000 * 1024 * 1024 },
     fileFilter: (req, file, cb) => {
         const filetypes = /jpeg|jpg|png|gif|pdf|doc|docx|xls|xlsx|odt|txt|deb|apk|exe|gz/;
         const extname = filetypes.test(path.extname(file.originalname).toLowerCase());
@@ -48,7 +50,7 @@ const upload = multer({
         if (mimetype || extname) {
             return cb(null, true);
         } else {
-            cb(new Error('Error: File type not supported!'), false); 
+            cb(new Error('Error: File type not supported!'), false);
         }
     },
 }).single('file');
@@ -67,8 +69,8 @@ router.post('/text', auth, async (req, res) => {
             timestamp: Date.now(),
         });
         const savedMessage = await newMessage.save();
-        await savedMessage.populate('sender', 'name'); 
-        res.status(201).json(savedMessage); 
+        await savedMessage.populate('sender', 'name');
+        res.status(201).json(savedMessage);
     } catch (err) {
         console.error("Text Save Error:", err);
         res.status(500).send('Server Error saving text message');
@@ -88,37 +90,38 @@ router.post('/upload', auth, (req, res) => {
 
         try {
             const fileUrl = `/uploads/${req.file.filename}`;
-            
+
             // Determine message type for DB
             let messageType;
             if (req.file.mimetype.startsWith('image/')) {
                 messageType = 'image';
+            } else if (req.file.mimetype.startsWith('video/')) { 
+    messageType = 'video'; // 🟢 This tells the frontend it's a video
             } else if (req.file.mimetype === 'application/pdf') {
                 messageType = 'pdf';
             } else {
-                // .exe, .deb, and docs fall here
-                messageType = 'document'; 
+                messageType = 'document';
             }
-            
+
             const newMessage = new Chat({
                 sender: req.user.id,
                 chatId: req.body.chatId, // Ensure your frontend sends this in FormData
-                content: fileUrl, 
+                content: fileUrl,
                 type: messageType,
                 timestamp: Date.now(),
             });
 
             const savedMessage = await newMessage.save();
-            await savedMessage.populate('sender', 'name'); 
+            await savedMessage.populate('sender', 'name');
 
             res.json(savedMessage);
-            
+
         } catch (dbError) {
             // 🔴 CRITICAL: This log will tell you if your DB Schema is rejecting the 'document' type
             console.error('DB Save Error details:', dbError);
-            res.status(500).json({ 
+            res.status(500).json({
                 msg: 'Server Error processing file message.',
-                error: dbError.message 
+                error: dbError.message
             });
         }
     });
@@ -128,8 +131,8 @@ router.post('/upload', auth, (req, res) => {
 router.get('/:chatId', auth, async (req, res) => {
     try {
         const messages = await Chat.find({ chatId: req.params.chatId })
-                                   .populate('sender', 'name staffId') 
-                                   .sort({ timestamp: 1 });
+            .populate('sender', 'name staffId')
+            .sort({ timestamp: 1 });
         res.json(messages);
     } catch (err) {
         res.status(500).send('Server Error fetching history');
@@ -142,11 +145,11 @@ router.put('/:messageId', auth, async (req, res) => {
         const message = await Chat.findById(req.params.messageId);
         if (!message) return res.status(404).json({ msg: 'Message not found' });
         if (message.sender.toString() !== req.user.id) return res.status(401).json({ msg: 'Unauthorized' });
-        
+
         message.content = req.body.content;
         message.edited = true;
         await message.save();
-        
+
         if (req.io) {
             req.io.to(message.chatId).emit('message_edited', {
                 messageId: message._id,
@@ -178,7 +181,7 @@ router.delete('/:messageId', auth, async (req, res) => {
             }
             res.json({ msg: 'Deleted for everyone' });
         } else {
-            res.json({ msg: 'Deleted locally' }); 
+            res.json({ msg: 'Deleted locally' });
         }
     } catch (err) {
         res.status(500).send('Server Error');

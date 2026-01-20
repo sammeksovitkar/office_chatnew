@@ -21,11 +21,10 @@ const Login = () => {
         try {
             // Send login request to the Node/Express backend
             const response = await axios.post(`${API_URL}/login`, { staffId, password });
-            
-            // Store JWT token and user details upon successful login
+                        // Store JWT token and user details upon successful login
             localStorage.setItem('token', response.data.token);
             localStorage.setItem('user', JSON.stringify(response.data.user));
-            console.log(response.data.user,"reee")
+            // console.log(response.data.user,"reee")
 
             navigate('/chat');
         } catch (err) {

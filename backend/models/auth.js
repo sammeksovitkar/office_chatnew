@@ -34,7 +34,7 @@ router.post('/login', async (req, res) => {
         const { staffId, password } = req.body;
 
         const user = await User.findOne({ staffId });
-        console.log(user,"user")
+        // console.log(user,"user")
         if (!user) {
             return res.status(400).json({ msg: 'Invalid Credentials' });
         }

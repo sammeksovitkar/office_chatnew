@@ -57,6 +57,7 @@ const Chat = () => {
     const typingTimeoutRef = useRef(null);
     const activeChatIdRef = useRef(null);
     const hasFetchedStaffRef = useRef(false);
+    const currentViewRef = useRef(currentView);
 
 
     const [searchTerm, setSearchTerm] = useState(''); // Add this with your other states
@@ -67,7 +68,7 @@ const Chat = () => {
         const ids = [currentUserId, activeChat._id].filter(id => id).sort();
         return ids.join('_');
     }, [currentUserId, activeChat]);
-
+ 
     useEffect(() => {
         activeChatIdRef.current = activeChatId;
     }, [activeChatId]);
@@ -117,22 +118,22 @@ const Chat = () => {
         }
     }, [currentUserId, token, getAxiosConfig]);
 
-const handleChatSelect = useCallback((chatMember) => {
-    // 🟢 CHECK: If we are already chatting with this person, don't reset everything
-    const isAlreadyActive = activeChat?._id === chatMember?._id;
-    if (isAlreadyActive && currentView === 'chat') return;
+    const handleChatSelect = useCallback((chatMember) => {
+        // 🟢 CHECK: If we are already chatting with this person, don't reset everything
+        const isAlreadyActive = activeChat?._id === chatMember?._id;
+        if (isAlreadyActive && currentView === 'chat') return;
 
-    setCurrentView('chat');
-    setMessageList([]); // Clear previous messages to show loading state
-    setEditingMessageId(null);
-    setTypingStatus('');
-    setMessageInput('');
-    setActiveChat(chatMember);
+        setCurrentView('chat');
+        setMessageList([]); // Clear previous messages to show loading state
+        setEditingMessageId(null);
+        setTypingStatus('');
+        setMessageInput('');
+        setActiveChat(chatMember);
 
-    const targetChatId = chatMember ? [currentUserId, chatMember._id].sort().join('_') : 'global-staff-group-id';
-    setUnreadCounts(prev => ({ ...prev, [targetChatId]: 0 }));
+        const targetChatId = chatMember ? [currentUserId, chatMember._id].sort().join('_') : 'global-staff-group-id';
+        setUnreadCounts(prev => ({ ...prev, [targetChatId]: 0 }));
 
-}, [currentUserId, activeChat, currentView]); // 🟢 Added activeChat and currentView to dependencies
+    }, [currentUserId, activeChat, currentView]); // 🟢 Added activeChat and currentView to dependencies
 
     const handleManageUsers = () => {
         setCurrentView('manage-users');
@@ -166,40 +167,46 @@ const handleChatSelect = useCallback((chatMember) => {
     }, [currentUserId, activeChatId, socket, fetchMessages, socket.connected]);
 
     // --- EFFECT FOR SOCKET LISTENERS (Updated Notification Logic) ---
+    // 🟢 STEP 1: Ensure currentViewRef is updated (Keep this outside the socket useEffect)
     useEffect(() => {
-        if (!user || !token) { return; }
+        currentViewRef.current = currentView;
+    }, [currentView]);
+
+    // 🟢 STEP 2: The Socket Listener
+    useEffect(() => {
+        if (!user || !token) return;
+
+        socket.on('receive_message', (data) => {
+            const messageChatId = data.chatId;
+            const senderId = data.sender?._id || data.senderId;
+
+            // 1. Ignore my own messages
+            if (senderId === currentUserId) return;
+
+            // 2. Check real-time if I am looking at THIS specific chat
+            const isLookingAtThisChat = (currentViewRef.current === 'chat' && messageChatId === activeChatIdRef.current);
+
+            if (isLookingAtThisChat) {
+                setMessageList((list) => {
+                    const exists = list.find(m => m._id === data._id);
+                    if (exists) return list;
+                    return [...list, data];
+                });
+            } else {
+                // 3. 🔔 TRIGGER NOTIFICATION (Receiver is in Admin view or another chat)
+                playNotificationSound();
+
+                setUnreadCounts(prev => ({
+                    ...prev,
+                    [messageChatId]: (prev[messageChatId] || 0) + 1
+                }));
+            }
+        });
 
         socket.on('user_status_update', (data) => {
             setOnlineStatus(prev => ({ ...prev, [data.userId]: data.isOnline }));
             if (!data.isOnline && data.lastActive) {
                 setLastSeenData(prev => ({ ...prev, [data.userId]: data.lastActive }));
-            }
-        });
-
-        socket.on('receive_message', (data) => {
-            const messageChatId = data.chatId;
-            const isSentByMe = data.sender?._id === currentUserId;
-
-            if (messageChatId === activeChatIdRef.current) {
-                // Message for ACTIVE chat: Add message, but DO NOT play sound.
-                const newMessage = {
-                    ...data,
-                    sender: data.sender?._id ? data.sender : { name: data.senderName, _id: data.senderId }
-                };
-                setMessageList((list) => [...list, newMessage]);
-                setTypingStatus('');
-
-                // 💥 FIX: Removed 'playNotificationSound()' from the active chat block.
-                // It only plays sound for non-active chats now, avoiding disturbance in the current chat.
-
-                setUnreadCounts(prev => ({ ...prev, [messageChatId]: 0 }));
-            } else if (!isSentByMe) {
-                // Message for NON-ACTIVE chat: Play sound and increment unread count.
-                playNotificationSound();
-                setUnreadCounts(prev => ({
-                    ...prev,
-                    [messageChatId]: (prev[messageChatId] || 0) + 1
-                }));
             }
         });
 
@@ -232,8 +239,7 @@ const handleChatSelect = useCallback((chatMember) => {
             socket.off('message_deleted');
             socket.off('user_status_update');
         };
-    }, [user, token, socket, currentUserId, activeChat]);
-
+    }, [user, token, socket, currentUserId]); // Removed activeChat to prevent unnecessary re-binds
 
     // --- Modal Handlers ---
     const openModal = () => setIsModalOpen(true);
@@ -266,8 +272,8 @@ const handleChatSelect = useCallback((chatMember) => {
     const sendTextMessage = async () => {
         if (!messageInput.trim()) return;
 
-        const sanitizedContent = messageInput.trim().replace(/\n/g, '\\n');
-        setMessageInput('');
+        const sanitizedContent = messageInput.trim();
+        setMessageInput(''); // Clear UI immediately for "speed"
 
         try {
             const res = await axios.post(`${API_URL}/text`, {
@@ -275,50 +281,48 @@ const handleChatSelect = useCallback((chatMember) => {
                 content: sanitizedContent
             }, getAxiosConfig());
 
-            // 🟢 FIX: Add receiverId for the Activity Log
             const broadcastData = {
                 ...res.data,
                 chatId: activeChatId,
-                receiverId: activeChat ? activeChat._id : null // If null, it's a global chat
+                // Ensure receiverId is present so the socket knows where to go
+                receiverId: activeChat ? activeChat._id : null
             };
 
+            // 1. Update UI locally (Quick)
             setMessageList(list => [...list, broadcastData]);
+
+            // 2. Tell the socket server (Real-time)
             socket.emit('send_message', broadcastData);
 
         } catch (err) {
-            console.error('Failed to send text message:', err.response?.data || err.message);
-            setMessageInput(sanitizedContent.replace(/\\n/g, '\n'));
+            console.error('Failed to send message:', err);
+            setMessageInput(sanitizedContent); // Restore text if it fails
         }
     };
+ const sendFileMessage = async (file, type) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('chatId', activeChatId);
+    formData.append('type', type);
+    // 🟢 Tell the backend the original name
+    formData.append('fileName', file.name); 
 
-    const sendFileMessage = async (file, type) => {
-        if (!currentUserId || !file) return;
+    try {
+        const res = await axios.post(`${API_URL}/upload`, formData, getAxiosConfig(true));
+        
+        const broadcastData = {
+            ...res.data,
+            chatId: activeChatId,
+            fileName: file.name, // 🟢 Include it in the socket broadcast
+            receiverId: activeChat ? activeChat._id : null
+        };
 
-        const formData = new FormData();
-        formData.append('file', file);
-        formData.append('chatId', activeChatId);
-        formData.append('type', type);
-
-        try {
-            const res = await axios.post(`${API_URL}/upload`, formData, getAxiosConfig(true));
-
-            // 🟢 FIX: Add receiverId so backend ActivityLog can see it
-            const broadcastData = {
-                ...res.data,
-                chatId: activeChatId,
-                fileUrl: res.data.content,
-                fileName: file.name,
-                receiverId: activeChat ? activeChat._id : null // Capture the person you are sending to
-            };
-
-            setMessageList(list => [...list, broadcastData]);
-            socket.emit('send_message', broadcastData);
-
-        } catch (err) {
-            console.error('Failed to send file message:', err.response?.data || err.message);
-            alert('File upload failed.');
-        }
-    };
+        setMessageList(list => [...list, broadcastData]);
+        socket.emit('send_message', broadcastData);
+    } catch (err) {
+        console.error('Upload failed', err);
+    }
+};
     // 🟢 FIX 1: Robust file type checking
     const handleFileChange = (e) => {
         const file = e.target.files[0];
@@ -344,7 +348,7 @@ const handleChatSelect = useCallback((chatMember) => {
         }
 
         // Basic file size check (e.g., limit to 10MB)
-        const MAX_FILE_SIZE = 100 * 1024 * 1024; // 10MB
+        const MAX_FILE_SIZE = 1000 * 1024 * 1024; // 10MB
         if (file.size > MAX_FILE_SIZE) {
             alert("File is too large. Max size is 100MB.");
             e.target.value = null;
@@ -354,23 +358,28 @@ const handleChatSelect = useCallback((chatMember) => {
         sendFileMessage(file, type);
         e.target.value = null;
     };
-const handleDownload = async (fileUrl, fileName) => {
-    try {
-        const response = await fetch(fileUrl);
-        const blob = await response.blob();
-        const url = window.URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.setAttribute('download', fileName || 'download');
-        document.body.appendChild(link);
-        link.click();
-        link.parentNode.removeChild(link);
-        window.URL.revokeObjectURL(url);
-    } catch (error) {
-        console.error('Download failed:', error);
-        alert('Could not download file.');
-    }
-};
+    const handleDownload = async (fileUrl, fileName) => {
+        try {
+            const response = await fetch(fileUrl);
+            const blob = await response.blob();
+            const url = window.URL.createObjectURL(blob);
+            const link = document.createElement('a');
+
+            link.href = url;
+            // 🟢 This line ensures the file saves with the correct name and extension
+            link.setAttribute('download', fileName);
+
+            document.body.appendChild(link);
+            link.click();
+
+            // Cleanup
+            link.parentNode.removeChild(link);
+            window.URL.revokeObjectURL(url);
+        } catch (error) {
+            console.error('Download failed:', error);
+            alert('Could not download file.');
+        }
+    };
     const handleEditClick = (message) => {
         setEditingMessageId(message._id);
         setEditedContent(message.content.replace(/\\n/g, '\n'));
@@ -423,33 +432,54 @@ const handleDownload = async (fileUrl, fileName) => {
 
     // 🟢 FIX 2: Restrict image size display and differentiate documents
     const renderMessageContent = (msg) => {
-        const content = msg.content || msg.fileUrl;
-        const fileSrc = content.startsWith('/uploads/') ? `${SOCKET_URL}${content}` : content;
+        const baseUrl = SOCKET_URL.endsWith('/') ? SOCKET_URL.slice(0, -1) : SOCKET_URL;
+        const fullUrl = `${baseUrl}${msg.content}`;
+        // Use the fileName saved in the DB, or fallback to the end of the URL path
+        const displayFileName = msg.fileName || msg.content.split('/').pop();
 
-        // 🟢 Use the stored fileName if available, otherwise fallback to the URL name
-        const displayFileName = msg.fileName || content.split('/').pop();
+        switch (msg.type) {
+            case 'image':
+                return (
+                    <div className="image-message-wrapper">
+                        <div className="image-preview-container">
+                            <img
+                                src={fullUrl}
+                                alt={displayFileName}
+                                className="chat-image-preview"
+                                onClick={() => window.open(fullUrl, '_blank')} // Click to open full size
+                            />
+                        </div>
+                        <div className="image-footer-info">
+                            <span>🖼️ {displayFileName.substring(0, 20)}...</span>
+                            <a href={fullUrl} target="_blank" rel="noreferrer" className="view-link">View Full Size</a>
+                        </div>
+                    </div>
+                );
 
-        if (msg.type === 'image') {
-            return <img src={fileSrc} alt="shared" className="chat-image" />;
+            case 'video':
+                return (
+                    <div className="message-file-display">
+                        <video width="100%" controls className="chat-sent-video">
+                            <source src={fullUrl} type="video/mp4" />
+                        </video>
+                        <div className="file-info-bar">🎥 {displayFileName}</div>
+                    </div>
+                );
+
+            case 'pdf':
+            case 'document':
+                return (
+                    <div className="message-file-display document-style">
+                        <div className="file-icon">{msg.type === 'pdf' ? '📄' : '📁'}</div>
+                        <div className="file-details">
+                            <span className="file-name-text">{displayFileName}</span>
+                        </div>
+                    </div>
+                );
+
+            default:
+                return <p className="message-text-content">{msg.content}</p>;
         }
-
-        if (msg.type === 'pdf') {
-            return (
-                <a href={fileSrc} target="_blank" rel="noopener noreferrer" className="chat-document-link pdf-link">
-                    <span className="file-icon">📄 PDF:</span> {displayFileName}
-                </a>
-            );
-        }
-
-        if (msg.type === 'document') {
-            return (
-                <a href={fileSrc} target="_blank" rel="noopener noreferrer" className="chat-document-link">
-                    <span className="file-icon">📎 File:</span> {displayFileName}
-                </a>
-            );
-        }
-
-        return <div dangerouslySetInnerHTML={{ __html: content.replace(/\\n/g, '<br/>') }} />;
     };
 
     if (!user || !currentUserId) { return <div>Redirecting to login...</div>; }
@@ -576,94 +606,93 @@ const handleDownload = async (fileUrl, fileName) => {
                     {/* View 1: Standard Chat Area */}
                     {currentView === 'chat' && (
                         <>
-                          <div className="chat-header">
-    <div className="chat-header-user-info">
-        {/* Profile Image or Icon */}
-        <div className={`chat-header-avatar ${activeChat ? (onlineStatus[activeChat._id] ? 'online' : 'offline') : 'global'}`}>
-            {activeChat ? (
-                // If user has a photo property, use it; otherwise show first letter
-                activeChat.profilePhoto ? (
-                    <img src={`${SOCKET_URL}${activeChat.profilePhoto}`} alt="avatar" />
-                ) : (
-                    <span>{activeChat.name.charAt(0).toUpperCase()}</span>
-                )
-            ) : (
-                <span>🌐</span>
-            )}
-        </div>
+                            <div className="chat-header">
+                                <div className="chat-header-user-info">
+                                    {/* Profile Image or Icon */}
+                                    <div className={`chat-header-avatar ${activeChat ? (onlineStatus[activeChat._id] ? 'online' : 'offline') : 'global'}`}>
+                                        {activeChat ? (
+                                            // If user has a photo property, use it; otherwise show first letter
+                                            activeChat.profilePhoto ? (
+                                                <img src={`${SOCKET_URL}${activeChat.profilePhoto}`} alt="avatar" />
+                                            ) : (
+                                                <span>{activeChat.name.charAt(0).toUpperCase()}</span>
+                                            )
+                                        ) : (
+                                            <span>🌐</span>
+                                        )}
+                                    </div>
 
-        <div className="chat-header-text">
-            <h4>{activeChat ? activeChat.name : 'Global Staff Group'}</h4>
-            <div className="chat-header-status-wrapper">
-                {activeChat ? (
-                    onlineStatus[activeChat._id] ? (
-                        <span className="status-online-dot">● <small>Online Now</small></span>
-                    ) : (
-                        <small className="status-offline-text">
-                            {formatLastSeen(lastSeenData[activeChat._id] || activeChat.lastActive)}
-                        </small>
-                    )
-                ) : (
-                    <small>All staff members</small>
-                )}
-            </div>
-        </div>
-    </div>
-    
-    <div className="chat-header-actions">
-        {/* You can add icons here later like Phone, Video, or Search */}
-        <span className="header-action-icon">⋮</span>
-    </div>
-</div>
+                                    <div className="chat-header-text">
+                                        <h4>{activeChat ? activeChat.name : 'Global Staff Group'}</h4>
+                                        <div className="chat-header-status-wrapper">
+                                            {activeChat ? (
+                                                onlineStatus[activeChat._id] ? (
+                                                    <span className="status-online-dot">● <small>Online Now</small></span>
+                                                ) : (
+                                                    <small className="status-offline-text">
+                                                        {formatLastSeen(lastSeenData[activeChat._id] || activeChat.lastActive)}
+                                                    </small>
+                                                )
+                                            ) : (
+                                                <small>All staff members</small>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="chat-header-actions">
+                                    {/* You can add icons here later like Phone, Video, or Search */}
+                                    <span className="header-action-icon">⋮</span>
+                                </div>
+                            </div>
 
                             <div className="message-area">
                                 {messageList.map((msg, index) => {
                                     const senderName = msg.sender?.name || 'System';
                                     const isSentByMe = (msg.sender?._id || msg.sender?.id) === currentUserId;
+                                    const isFile = msg.type === 'image' || msg.type === 'pdf' || msg.type === 'document' || msg.type === 'video';
 
                                     return (
                                         <div key={msg._id || index} className={`message-bubble-wrapper ${isSentByMe ? 'sent' : 'received'}`}>
                                             <div className="message-bubble">
                                                 {!isSentByMe && <span className="sender-name-label">{senderName}</span>}
                                                 <div className="message-content">
-                                                    {editingMessageId === msg._id && isSentByMe ? (
-                                                        <div className="edit-mode">
-                                                            <textarea
-                                                                value={editedContent}
-                                                                onChange={(e) => setEditedContent(e.target.value)}
-                                                            />
-                                                            <button onClick={() => handleSaveEdit(msg._id)}>Save</button>
-                                                            <button onClick={() => setEditingMessageId(null)}>Cancel</button>
-                                                        </div>
-                                                    ) : (
-                                                        <>
-                                                            <div className="message-text">
-                                                                {renderMessageContent(msg)}
-                                                                {msg.edited && <small className="edited-tag">(edited)</small>}
+                                                    {/* ... (keep your existing editing logic here) ... */}
+
+                                                    <div className="message-text">
+                                                        {renderMessageContent(msg)}
+                                                        {msg.edited && <small className="edited-tag">(edited)</small>}
+                                                    </div>
+
+                                                    <div className="message-controls">
+                                                        {/* 🟢 DOWNLOAD BUTTON: Now visible for BOTH sender and receiver if it's a file */}
+                                                        {/* Inside messageList.map -> message-controls */}
+                                                        {isFile && (
+                                                            <div className="download-container">
+                                                                <button
+                                                                    className="control-btn download-btn"
+                                                                    onClick={() => {
+                                                                        const baseUrl = SOCKET_URL.endsWith('/') ? SOCKET_URL.slice(0, -1) : SOCKET_URL;
+                                                                        const fileSrc = msg.content.startsWith('/uploads/') ? `${baseUrl}${msg.content}` : msg.content;
+
+                                                                        // 🟢 Determine the name: use saved fileName OR extract from URL
+                                                                        const finalFileName = msg.fileName || msg.content.split('/').pop();
+
+                                                                        handleDownload(fileSrc, finalFileName);
+                                                                    }}
+                                                                >
+                                                                    📥 Download <small>({msg.fileName || 'File'})</small>
+                                                                </button>
                                                             </div>
-                                                            {isSentByMe && (
-                                                                <div className="message-controls">
-                                                                    {/* 🟢 DOWNLOAD ICON (New) */}
-                                                                    {(msg.type === 'image' || msg.type === 'pdf' || msg.type === 'document') && (
-                                                                        <button
-                                                                            onClick={() => {
-                                                                                const content = msg.content || msg.fileUrl;
-                                                                                const fileSrc = content.startsWith('/uploads/') ? `${SOCKET_URL}${content}` : content;
-                                                                                const fileName = msg.fileName || content.split('/').pop();
-                                                                                handleDownload(fileSrc, fileName);
-                                                                            }}
-                                                                            title="Download"
-                                                                        >
-                                                                            📥
-                                                                        </button>
-                                                                    )}
-                                                                    <button onClick={() => handleEditClick(msg)}  title="Edit">✏️</button>
-                                                                    {/* <button onClick={() => handleDeleteClick(msg._id, false)}  title="Download">🗑️</button> */}
-                                                                    <button onClick={() => handleDeleteClick(msg._id, true)} title="Delete">❌</button>
-                                                                </div>
-                                                            )}
-                                                        </>
-                                                    )}
+                                                        )}
+                                                        {/* 🟠 SENDER ONLY ACTIONS: Edit and Delete */}
+                                                        {isSentByMe && (
+                                                            <>
+                                                                <button className="control-btn" onClick={() => handleEditClick(msg)} title="Edit">✏️</button>
+                                                                <button className="control-btn" onClick={() => handleDeleteClick(msg._id, true)} title="Delete">❌</button>
+                                                            </>
+                                                        )}
+                                                    </div>
                                                 </div>
                                                 <small className="message-timestamp">
                                                     {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}

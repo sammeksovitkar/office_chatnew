@@ -5,6 +5,7 @@ const http = require('http');
 const { Server } = require('socket.io');
 const path = require('path');
 const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs'); // 🟢 Added bcrypt for password hashing
 require('dotenv').config();
 
 const User = require('./models/User'); 
@@ -14,17 +15,49 @@ const app = express();
 const server = http.createServer(app);
 const PORT = process.env.PORT || 5000;
 
+// --- 🟢 NEW: Admin Seeding Logic ---
+// Inside server.js
+const seedAdmin = async () => {
+    try {
+        const userCount = await User.countDocuments();
+        if (userCount === 0) {
+            const salt = await bcrypt.genSalt(10);
+            const hashedPassword = await bcrypt.hash('sammek', salt); // Password is 'sammek'
+
+            const newAdmin = new User({
+                staffId: 'S101',
+                name: 'Super Admin',
+                email: 'admin@office.com',
+                password: hashedPassword, // Hashed once here
+                mobileNumber: '8855802085',
+                role: 'admin'
+            });
+
+            await newAdmin.save();
+            console.log('✅ Admin Seeded: ID: S101 | Pass: sammek');
+        }
+    } catch (err) {
+        console.error("❌ Seed Error:", err.message);
+    }
+};
+
 // --- Middleware ---
+app.use(express.json({ limit: '1000mb' }));
+app.use(express.urlencoded({ limit: '1000mb', extended: true }));
+
 app.use(cors({
     origin: [process.env.CORS_ORIGIN, process.env.CORS_ORIGIN2], 
     methods: ['GET', 'POST', 'PUT', 'DELETE'],
 }));
-app.use(express.json());
+
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
 // --- Database Connection ---
 mongoose.connect(process.env.MONGO_URI || 'mongodb://localhost:27017/officechat')
-    .then(() => console.log('✅ MongoDB connected'))
+    .then(async () => {
+        console.log('✅ MongoDB connected');
+        await seedAdmin(); // 🟢 Trigger seed after connection
+    })
     .catch(err => console.log('❌ MongoDB connection error:', err));
 
 // --- Activity Log Helper ---
@@ -62,7 +95,6 @@ io.use(async (socket, next) => {
         const user = await User.findById(decoded.user.id).select('name staffId');
         if (!user) return next(new Error('User not found'));
         
-        // Store user data in socket object
         socket.user = { 
             id: user._id.toString(), 
             name: user.name, 
@@ -75,75 +107,85 @@ io.use(async (socket, next) => {
     }
 });
 
-// --- Memory Lock for Active Sessions ---
 const activeSessions = new Set(); 
-
-
 
 io.on('connection', async (socket) => {
     const currentUID = socket.user.id;
     const currentIP = socket.user.ip;
 
-    // 1. Log LOGIN (Only if new session)
+    socket.join(currentUID);
+
     if (!activeSessions.has(currentUID)) {
         activeSessions.add(currentUID);
         await logActivity(currentUID, "LOGIN", "User session started", currentIP);
     }
     
-    // Update Online Status
     await User.findByIdAndUpdate(currentUID, { lastActive: Date.now() });
     io.emit('user_status_update', { userId: currentUID, isOnline: true });
 
-    // 2. Chat & File Upload Logging
+    socket.on('join_chat', (chatId) => {
+        socket.rooms.forEach(room => {
+            if (room !== socket.id && room !== currentUID) {
+                socket.leave(room);
+            }
+        });
+        socket.join(chatId);
+    });
+
     socket.on('send_message', async (data) => {
         const targetReceiver = data.receiverId || null;
+        const isGlobal = data.chatId === 'global-staff-group-id';
 
         if (data.fileUrl) {
             const fileInfo = `File: ${data.fileName || 'attachment'} | Path: ${data.fileUrl}`;
             await logActivity(currentUID, "FILE_UPLOAD", fileInfo, currentIP, targetReceiver);
         }
         
-        // Broadcast to specific chat room
-        socket.to(data.chatId).emit('receive_message', data);
+        io.to(data.chatId).emit('receive_message', data);
+        
+        if (isGlobal) {
+            socket.broadcast.emit('receive_message', data);
+        } 
+        else if (targetReceiver && targetReceiver !== currentUID) {
+            io.to(targetReceiver).emit('receive_message', data);
+        }
     });
 
-    // 3. Log LOGOUT (With Refresh/Reconnect Protection)
+    socket.on('typing', (data) => {
+        socket.to(data.chatId).emit('typing_status', data);
+    });
+
     socket.on('disconnect', () => {
         const sessionUID = currentUID;
         const sessionIP = currentIP;
 
-        // Delay logging to check if user simply refreshed the page
         setTimeout(async () => {
             try {
                 const allSockets = await io.fetchSockets();
                 const isStillConnected = allSockets.some(s => s.user?.id === sessionUID);
 
                 if (!isStillConnected && activeSessions.has(sessionUID)) {
-                    // Remove from active memory
                     activeSessions.delete(sessionUID); 
-                    
-                    // Log Logout Activity
                     await logActivity(sessionUID, "LOGOUT", "User session ended", sessionIP);
                     
-                    // Update Last Seen
                     const lastActiveTime = Date.now();
                     await User.findByIdAndUpdate(sessionUID, { lastActive: lastActiveTime });
                     
-                    // Notify other users
                     io.emit('user_status_update', { 
                         userId: sessionUID, 
                         isOnline: false, 
                         lastActive: lastActiveTime 
                     });
-                    
-                    console.log(`✅ LOGOUT recorded for user: ${sessionUID}`);
                 }
             } catch (err) {
                 console.error("Logout Process Error:", err.message);
             }
-        }, 3000); // 3-second buffer
+        }, 3000); 
     });
 });
 
-// --- Start Server ---
-server.listen(PORT, () => console.log(`🚀 Server running on port ${PORT}`));
+const serverInstance = server.listen(PORT, () => {});
+
+serverInstance.timeout = 600000; 
+serverInstance.keepAliveTimeout = 600000;
+serverInstance.headersTimeout = 601000;

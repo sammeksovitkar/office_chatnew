@@ -105,7 +105,7 @@ return (
                             <th>Staff ID</th>
                             <th>Mobile</th> {/* 🟢 NEW COLUMN HEADER */}
                             <th>Email</th>
-                            <th>Role</th>
+                            {/* <th>Role</th> */}
                             <th className="action-column">Actions</th>
                         </tr>
                     </thead>
@@ -125,7 +125,7 @@ return (
                                     </td>
 
                                     <td data-label="Email">{staff.email}</td>
-                                    <td data-label="Role">{staff.role}</td>
+                                    {/* <td data-label="Role">{staff.role}</td> */}
                                     <td className="action-buttons">
                                         <button className="action-btn edit-btn" onClick={() => handleEdit(staff)}>✏️ Edit</button>
                                         <button className="action-btn delete-btn" onClick={() => handleDelete(staff._id)}>🗑️ Delete</button>

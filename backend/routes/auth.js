@@ -87,35 +87,57 @@ router.post('/register', async (req, res) => {
 });
 
 // Login User
+// Login User
 router.post('/login', async (req, res) => {
     try {
-        const { staffId, password } = req.body;
+        // 🟢 Change this to 'identifier' to handle both Email or StaffID
+        const { staffId, password } = req.body; 
 
-        const user = await User.findOne({ staffId });
+        if (!staffId || !password) {
+            return res.status(400).json({ msg: 'Please enter all fields' });
+        }
+
+        // 🟢 FIX: Search for BOTH staffId OR email
+        const user = await User.findOne({
+            $or: [
+                { staffId: staffId },
+                { email: staffId }
+            ]
+        });
+
         if (!user) {
             return res.status(400).json({ msg: 'Invalid Credentials' });
         }
 
+        // 🟢 Check password
         const isMatch = await bcrypt.compare(password, user.password);
+        
         if (!isMatch) {
             return res.status(400).json({ msg: 'Invalid Credentials' });
         }
 
         const payload = {
-    user: {
-        id: user.id,
-        role: user.role // 🟢 This allows the middleware to see if you are an admin
-    }
-};
+            user: {
+                id: user.id,
+                role: user.role
+            }
+        };
+
         const token = jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: '1d' });
 
         res.json({ 
             token, 
-            user: { id: user.id, name: user.name, staffId: user.staffId, email: user.email ,role:user.role} 
+            user: { 
+                id: user.id, 
+                name: user.name, 
+                staffId: user.staffId, 
+                email: user.email, 
+                role: user.role 
+            } 
         });
 
     } catch (err) {
-        console.error(err.message);
+        console.error("Login Error:", err.message);
         res.status(500).send('Server Error');
     }
 });
